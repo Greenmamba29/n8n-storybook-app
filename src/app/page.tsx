@@ -4,9 +4,10 @@ import React, { useState, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Upload, FileText, Video, Accessibility, Sparkles, ChevronRight, Github, Globe, Download } from 'lucide-react';
 import { InteractivePlayer } from '../components/storybook/InteractivePlayer';
-import { n8nIntegrationService } from '../services/n8n-integration';
-import { agentOrchestrator, WorkflowToStorybookRequest } from '../lib/agents/agent-orchestrator';
-import { EducationalContent, N8NWorkflow } from '../lib/agents/n8n-workflow-analyzer';
+// Types only: the AI pipeline runs server-side in /api/storybook/from-workflow so the
+// OpenAI key never reaches the browser.
+import type { WorkflowToStorybookRequest } from '../lib/agents/agent-orchestrator';
+import type { EducationalContent } from '../lib/agents/n8n-workflow-analyzer';
 import { demoStorybook } from '../data/demo-storybook';
 
 export default function HomePage() {
@@ -70,73 +71,46 @@ export default function HomePage() {
     setProcessStep('Initializing...');
 
     try {
-      let workflow: N8NWorkflow;
+      const options: WorkflowToStorybookRequest['options'] = {
+        includeVideo,
+        accessibility,
+        complexity,
+        style,
+        language: 'en',
+      };
+      const user: WorkflowToStorybookRequest['user'] = {
+        id: 'demo-user',
+        preferences: {
+          learningStyle: 'mixed',
+          accessibilityNeeds: accessibility ? ['screen_reader', 'keyboard_navigation'] : [],
+          preferredLanguage: 'en',
+          experienceLevel: complexity === 'auto' ? 'intermediate' : complexity,
+        },
+      };
 
-      // Load workflow based on source
+      let payload: Record<string, unknown>;
       if (selectedFile) {
         setProcessStep('Processing uploaded file...');
-        const fileContent = await selectedFile.text();
-        workflow = await n8nIntegrationService.processWorkflowFile(fileContent);
+        payload = { source: 'file', content: await selectedFile.text(), options, user };
       } else if (urlInput) {
         setProcessStep('Importing from URL...');
-        workflow = await n8nIntegrationService.importWorkflow(
-          workflowSource === 'github' ? 'github' : 'url',
-          urlInput
-        );
+        payload = { source: workflowSource === 'github' ? 'github' : 'url', url: urlInput, options, user };
       } else {
         throw new Error('No workflow source provided');
       }
 
-      // Create storybook request
-      const request: WorkflowToStorybookRequest = {
-        workflow,
-        options: {
-          includeVideo,
-          accessibility,
-          complexity,
-          style,
-          language: 'en',
-        },
-        user: {
-          id: 'demo-user',
-          preferences: {
-            learningStyle: 'mixed',
-            accessibilityNeeds: accessibility ? ['screen_reader', 'keyboard_navigation'] : [],
-            preferredLanguage: 'en',
-            experienceLevel: complexity === 'auto' ? 'intermediate' : complexity,
-          },
-        },
-      };
-
-      // Set up orchestrator event listeners
-      const orchestrator = agentOrchestrator;
-      
-      orchestrator.on('orchestration:started', ({ taskId }) => {
-        setProcessStep(`Starting orchestration (${taskId})...`);
+      setProcessStep('Analyzing workflow and generating educational content...');
+      const res = await fetch('/api/storybook/from-workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
-
-      orchestrator.on('task:started', ({ task }) => {
-        const stepNames: Record<string, string> = {
-          analyze_workflow: 'Analyzing workflow structure...',
-          generate_content: 'Generating educational content...',
-          create_video: 'Creating instructional video...',
-          enhance_accessibility: 'Adding accessibility features...',
-          quality_check: 'Performing quality assurance...',
-          route_request: 'Optimizing content routing...',
-        };
-        setProcessStep(stepNames[task.type] || `Processing ${task.type}...`);
-      });
-
-      orchestrator.on('orchestration:completed', ({ result }) => {
-        setGeneratedStorybook(result);
-        setProcessStep('Storybook generation completed!');
-      });
-
-      // Generate the interactive storybook
-      const storybook = await orchestrator.createInteractiveStorybook(request);
-      
-      // Clean up event listeners
-      orchestrator.removeAllListeners();
+      const data = (await res.json().catch(() => ({}))) as { storybook?: EducationalContent; error?: string };
+      if (!res.ok || !data.storybook) {
+        throw new Error(data.error || `Generation failed (HTTP ${res.status})`);
+      }
+      setGeneratedStorybook(data.storybook);
+      setProcessStep('Storybook generation completed!');
 
     } catch (err) {
       console.error('Storybook generation failed:', err);
